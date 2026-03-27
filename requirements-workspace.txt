@@ -1,0 +1,2 @@
+-r services/scan-platform/requirements.worker.txt
+-r services/realfake-api/src/requirements.txt

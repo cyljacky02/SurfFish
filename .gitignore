@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node
+node_modules/
+
+# Local generated assets
+.assetgen-venv/
+.runtime-assets-generated/
+.runtime-assets-test/
+.deploy-image-context-*/
+deploy-image-context-*.zip
+deploy-image-context-*.tar.gz
+build-source.zip
+SpecularNet.zip
+
+# AWS / infra build outputs
+infra/**/cdk.out/
+services/**/.aws-sam/
+services/blacklist-ingestion/build.toml
+
+# Local deploy helpers
+codebuild-assume-role.json
+codebuild-inline-policy.json
+codebuild-project.json
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

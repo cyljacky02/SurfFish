@@ -1,0 +1,19 @@
+{
+  "name": "kiro-hackathon-2026",
+  "private": true,
+  "workspaces": [
+    "apps/realfaker-web",
+    "infra/platform-cdk"
+  ],
+  "scripts": {
+    "bootstrap": "powershell -ExecutionPolicy Bypass -File scripts/bootstrap-workspace.ps1",
+    "bootstrap:playwright": "powershell -ExecutionPolicy Bypass -File scripts/bootstrap-workspace.ps1 -InstallPlaywright",
+    "validate": "powershell -ExecutionPolicy Bypass -File scripts/validate-monorepo.ps1",
+    "validate:no-sam": "powershell -ExecutionPolicy Bypass -File scripts/validate-monorepo.ps1 -SkipSamBuild",
+    "dev:realfaker-web": "npm --prefix apps/realfaker-web run dev",
+    "build:realfaker-web": "npm --prefix apps/realfaker-web run build",
+    "lint:realfaker-web": "npm --prefix apps/realfaker-web run lint",
+    "typecheck:infra": "npm --prefix infra/platform-cdk run build -- --noEmit",
+    "synth:infra": "npm --prefix infra/platform-cdk run synth"
+  }
+}

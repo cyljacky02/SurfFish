@@ -1,0 +1,26 @@
+FROM public.ecr.aws/docker/library/python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    AWS_REGION=us-west-2
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY services/scan-platform/requirements.api.txt ./requirements.api.txt
+
+RUN pip install --upgrade pip && \
+    pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 && \
+    pip install --find-links https://data.pyg.org/whl/torch-2.5.1+cpu.html torch-scatter==2.1.2+pt25cpu && \
+    pip install -r requirements.api.txt
+
+COPY services/scan-platform/scan_platform ./scan_platform
+COPY packages/legacy-dom-scorer ./packages/legacy-dom-scorer
+
+EXPOSE 8000
+
+CMD ["uvicorn", "scan_platform.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

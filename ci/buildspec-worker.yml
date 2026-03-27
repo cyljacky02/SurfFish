@@ -1,0 +1,12 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+  build:
+    commands:
+      - docker build --platform linux/amd64 -f services/scan-platform/Dockerfile.worker -t "$IMAGE_REPO_URI:$IMAGE_TAG" .
+  post_build:
+    commands:
+      - docker push "$IMAGE_REPO_URI:$IMAGE_TAG"

@@ -1,0 +1,349 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Serverless SurfFish API stack for phishing analysis with API Gateway HTTP API,
+  AWS Lambda, Amazon S3 direct uploads, DynamoDB caching, and Amazon Bedrock.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: surffish-api
+    AllowedPattern: "^[a-zA-Z0-9-]+$"
+    Description: Short project slug used in resource names and tags.
+  StageName:
+    Type: String
+    Default: prod
+    AllowedPattern: "^[a-zA-Z0-9_-]+$"
+    Description: API Gateway stage name.
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Default: http://localhost:3000
+    Description: Allowed CORS origins for the HTTP API and managed S3 bucket.
+  ExistingUploadsBucketName:
+    Type: String
+    Default: ""
+    Description: Optional existing bucket for direct screenshot uploads.
+  UploadRetentionDays:
+    Type: Number
+    Default: 7
+    Description: Retention period for uploaded screenshots in a managed bucket.
+  ArtifactRetentionDays:
+    Type: Number
+    Default: 30
+    Description: Reserved lifecycle window for future analysis artifacts.
+  UploadUrlExpirationSeconds:
+    Type: Number
+    Default: 900
+    Description: Expiration for presigned upload URLs.
+  CacheTtlSeconds:
+    Type: Number
+    Default: 86400
+    Description: TTL for DynamoDB response cache entries.
+  BedrockModelId:
+    Type: String
+    Default: moonshotai.kimi-k2.5
+    Description: Base model ID or application inference profile ARN/ID.
+  BedrockRegion:
+    Type: String
+    Default: us-west-2
+    Description: Region for Amazon Bedrock runtime calls.
+  BedrockServiceTier:
+    Type: String
+    Default: default
+    AllowedValues:
+      - default
+      - flex
+      - priority
+    Description: Bedrock service tier for on-demand inference.
+  BedrockLatencyMode:
+    Type: String
+    Default: standard
+    AllowedValues:
+      - standard
+      - optimized
+    Description: Bedrock latency mode. Optimized works only for supported models.
+  BedrockMaxTokens:
+    Type: Number
+    Default: 1536
+    Description: Max output tokens requested from Bedrock.
+  BedrockTemperature:
+    Type: Number
+    Default: 0.1
+    Description: Bedrock sampling temperature.
+  BedrockGuardrailId:
+    Type: String
+    Default: ""
+    Description: Optional Bedrock guardrail identifier.
+  BedrockGuardrailVersion:
+    Type: String
+    Default: ""
+    Description: Optional Bedrock guardrail version.
+  EnableWhoisLookup:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Enable slower WHOIS lookups in the request path.
+  EnableSslLookup:
+    Type: String
+    Default: "true"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: Enable SSL certificate issuer lookups in the request path.
+  BlacklistLookupTableName:
+    Type: String
+    Default: ""
+    Description: Optional DynamoDB lookup table name from the blacklist ingestion stack.
+  BlacklistLookupTableArn:
+    Type: String
+    Default: ""
+    Description: Optional DynamoDB lookup table ARN from the blacklist ingestion stack.
+  LambdaTracingMode:
+    Type: String
+    Default: PassThrough
+    AllowedValues:
+      - Active
+      - PassThrough
+      - Disabled
+    Description: X-Ray tracing mode for Lambda.
+  LambdaLogRetentionDays:
+    Type: Number
+    Default: 14
+    Description: CloudWatch Logs retention for Lambda and API access logs.
+
+Conditions:
+  UseExistingUploadsBucket: !Not [!Equals [!Ref ExistingUploadsBucketName, ""]]
+  CreateManagedUploadsBucket: !Equals [!Ref ExistingUploadsBucketName, ""]
+  UseBlacklistLookup: !And
+    - !Not [!Equals [!Ref BlacklistLookupTableName, ""]]
+    - !Not [!Equals [!Ref BlacklistLookupTableArn, ""]]
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    Timeout: 30
+    MemorySize: 1536
+    Tracing: !Ref LambdaTracingMode
+    Environment:
+      Variables:
+        POWERTOOLS_SERVICE_NAME: !Ref ProjectName
+        POWERTOOLS_METRICS_NAMESPACE: !Ref ProjectName
+        LOG_LEVEL: INFO
+        UPLOADS_BUCKET: !If
+          - UseExistingUploadsBucket
+          - !Ref ExistingUploadsBucketName
+          - !Ref UploadsBucket
+        CACHE_TABLE: !Ref AnalysisCacheTable
+        CACHE_TTL_SECONDS: !Ref CacheTtlSeconds
+        UPLOAD_URL_EXPIRATION_SECONDS: !Ref UploadUrlExpirationSeconds
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        BEDROCK_REGION: !Ref BedrockRegion
+        BEDROCK_SERVICE_TIER: !Ref BedrockServiceTier
+        BEDROCK_LATENCY_MODE: !Ref BedrockLatencyMode
+        BEDROCK_MAX_TOKENS: !Ref BedrockMaxTokens
+        BEDROCK_TEMPERATURE: !Ref BedrockTemperature
+        BEDROCK_GUARDRAIL_ID: !Ref BedrockGuardrailId
+        BEDROCK_GUARDRAIL_VERSION: !Ref BedrockGuardrailVersion
+        ENABLE_WHOIS_LOOKUP: !Ref EnableWhoisLookup
+        ENABLE_SSL_LOOKUP: !Ref EnableSslLookup
+        BLACKLIST_LOOKUP_TABLE: !If
+          - UseBlacklistLookup
+          - !Ref BlacklistLookupTableName
+          - ""
+        PROMPT_VERSION: "2026-03-26"
+        MAX_SCREENSHOT_BYTES: "5242880"
+        REQUEST_CONNECT_TIMEOUT_SECONDS: "3"
+        REQUEST_READ_TIMEOUT_SECONDS: "12"
+        SSL_TIMEOUT_SECONDS: "5"
+    Tags:
+      project: !Ref ProjectName
+
+Resources:
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateManagedUploadsBucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - "*"
+            AllowedMethods:
+              - PUT
+              - GET
+              - HEAD
+            AllowedOrigins: !Ref AllowedOrigins
+            MaxAge: 86400
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireUploads
+            Status: Enabled
+            Prefix: uploads/
+            ExpirationInDays: !Ref UploadRetentionDays
+          - Id: ExpireArtifacts
+            Status: Enabled
+            Prefix: artifacts/
+            ExpirationInDays: !Ref ArtifactRetentionDays
+      Tags:
+        - Key: project
+          Value: !Ref ProjectName
+
+  AnalysisCacheTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: request_key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: request_key
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: project
+          Value: !Ref ProjectName
+
+  RealFakeApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/apigateway/${ProjectName}-${StageName}"
+      RetentionInDays: !Ref LambdaLogRetentionDays
+
+  RealFakeApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub "${ProjectName}-${StageName}"
+      StageName: !Ref StageName
+      FailOnWarnings: true
+      PropagateTags: true
+      AccessLogSettings:
+        DestinationArn: !GetAtt RealFakeApiAccessLogGroup.Arn
+        Format: >-
+          {"requestId":"$context.requestId","ip":"$context.identity.sourceIp","requestTime":"$context.requestTime","httpMethod":"$context.httpMethod","routeKey":"$context.routeKey","status":"$context.status","protocol":"$context.protocol","responseLength":"$context.responseLength","integrationError":"$context.integrationErrorMessage"}
+      CorsConfiguration:
+        AllowOrigins: !Ref AllowedOrigins
+        AllowHeaders:
+          - authorization
+          - content-type
+          - x-amz-date
+          - x-api-key
+          - x-amz-security-token
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        MaxAge: 86400
+      Tags:
+        project: !Ref ProjectName
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handlers.api.lambda_handler
+      Description: SurfFish serverless phishing-analysis API.
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AnalysisCacheTable
+        - S3CrudPolicy:
+            BucketName: !If
+              - UseExistingUploadsBucket
+              - !Ref ExistingUploadsBucketName
+              - !Ref UploadsBucket
+        - Statement:
+            - Sid: BedrockInvoke
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+        - !If
+          - UseBlacklistLookup
+          - Statement:
+              - Sid: BlacklistLookupRead
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                Resource: !Ref BlacklistLookupTableArn
+          - !Ref AWS::NoValue
+      Events:
+        HealthGet:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RealFakeApi
+            Path: /healthz
+            Method: GET
+            PayloadFormatVersion: "2.0"
+        AnalyzePost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RealFakeApi
+            Path: /analyze
+            Method: POST
+            PayloadFormatVersion: "2.0"
+        AnalyzeEmailPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RealFakeApi
+            Path: /analyze-email
+            Method: POST
+            PayloadFormatVersion: "2.0"
+        PresignPost:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref RealFakeApi
+            Path: /uploads/presign
+            Method: POST
+            PayloadFormatVersion: "2.0"
+
+  ApiFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ApiFunction}"
+      RetentionInDays: !Ref LambdaLogRetentionDays
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL for the SurfFish HTTP API.
+    Value: !Sub "https://${RealFakeApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${StageName}"
+  AnalyzeUrl:
+    Description: Analyze endpoint URL.
+    Value: !Sub "https://${RealFakeApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${StageName}/analyze"
+  AnalyzeEmailUrl:
+    Description: Email analyze endpoint URL.
+    Value: !Sub "https://${RealFakeApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${StageName}/analyze-email"
+  UploadPresignUrl:
+    Description: Presigned upload endpoint URL.
+    Value: !Sub "https://${RealFakeApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${StageName}/uploads/presign"
+  UploadsBucketName:
+    Description: Bucket used for direct screenshot uploads.
+    Value: !If
+      - UseExistingUploadsBucket
+      - !Ref ExistingUploadsBucketName
+      - !Ref UploadsBucket
+  UploadsBucketManagedByStack:
+    Description: Whether this stack created and manages the uploads bucket.
+    Value: !If
+      - UseExistingUploadsBucket
+      - "false"
+      - "true"
+  AnalysisCacheTableName:
+    Description: DynamoDB table used for response caching.
+    Value: !Ref AnalysisCacheTable

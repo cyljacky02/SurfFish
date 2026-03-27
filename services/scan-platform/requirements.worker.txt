@@ -1,0 +1,10 @@
+fastapi==0.135.2
+uvicorn==0.42.0
+boto3==1.42.76
+requests==2.32.3
+beautifulsoup4==4.12.3
+gensim==4.3.3
+scipy==1.12.0
+pytorch-lightning==2.4.0
+torch-geometric==2.6.1
+playwright==1.53.0
